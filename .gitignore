@@ -1,0 +1,8 @@
+.venv/
+dist/
+__pycache__/
+.ruff_cache/
+.ty_cache/
+.pytest_cache/
+*.sqlite3
+*.sqlite3-*

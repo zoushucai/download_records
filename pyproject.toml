@@ -1,0 +1,34 @@
+[project]
+name = "download-records"
+version = "0.1.0"
+description = "SQLite-backed download records for tracking results and skipping completed resources."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = ["pydantic>=2.10"]
+keywords = ["sqlite", "downloads", "download-tracking", "deduplication"]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+exclude = ["*.sqlite*", "*.db", "*.db-*", "*.jsonl"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/download_records", "/README.md", "/pyproject.toml", "/LICENSE*"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/download_records"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 140
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
