@@ -1,6 +1,6 @@
 [project]
 name = "download-records"
-version = "0.1.0"
+version = "0.2.0"
 description = "SQLite-backed download records for tracking results and skipping completed resources."
 readme = "README.md"
 requires-python = ">=3.13"

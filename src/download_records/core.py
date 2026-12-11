@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -14,8 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints,
 
 type DownloadStatus = Literal["success", "failed", "skip"]
 type _ResultStatus = Literal["success", "failed"]
+type _Identifier = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1)]
 
-_IDENTIFIER: TypeAdapter[str] = TypeAdapter(Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1)])
+_IDENTIFIER: TypeAdapter[str] = TypeAdapter(_Identifier)
+_IDENTIFIERS: TypeAdapter[set[str]] = TypeAdapter(set[_Identifier])
 _FAILURE_LIMIT: TypeAdapter[int] = TypeAdapter(Annotated[int, Field(strict=True, ge=1)])
 
 _CREATE_TABLE = """
@@ -32,6 +36,8 @@ CREATE TABLE {table} (
     UNIQUE (namespace, ikey)
 )
 """
+
+_SELECT_SKIP_KEYS = "SELECT ikey FROM download_records WHERE namespace = ? AND status IN ('success', 'skip')"
 
 _SAVE_RECORD = """
 INSERT INTO download_records (namespace, ikey, status, fail_count, msg, metadata, updated_at)
@@ -171,11 +177,44 @@ class DownloadStore:
         """
         identifier = _IDENTIFIER.validate_python(ikey)
         with closing(self._connect()) as connection:
-            row = connection.execute(
-                "SELECT 1 FROM download_records WHERE namespace = ? AND ikey = ? AND status IN ('success', 'skip')",
-                (self._namespace, identifier),
-            ).fetchone()
+            row = connection.execute(f"{_SELECT_SKIP_KEYS} AND ikey = ?", (self._namespace, identifier)).fetchone()
         return row is not None
+
+    def get_skip_keys(self, ikeys: Iterable[str] | None = None) -> set[str]:
+        """批量读取当前来源中状态为 success 或 skip 的资源标识。
+
+        Args:
+            ikeys: 要查询的资源标识，会去除首尾空白。省略或传入 None 时查询整个来源。单个字符串视为一个标识。
+
+        Returns:
+            查询时应跳过的标识集合。传入空的候选集合时返回空集合。
+
+        Raises:
+            pydantic.ValidationError: 候选标识不是字符串，或去除首尾空白后为空。
+        """
+        identifiers = None
+        if ikeys is not None:
+            if isinstance(ikeys, str):
+                ikeys = (ikeys,)
+            identifiers = _IDENTIFIERS.validate_python(iter(ikeys))
+            if not identifiers:
+                return set()
+
+        with closing(self._connect()) as connection:
+            if identifiers is None:
+                return {row["ikey"] for row in connection.execute(_SELECT_SKIP_KEYS, (self._namespace,))}
+
+            # 为 namespace 留一个参数位。分批时共用同一个读取快照。
+            batch_size = connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1
+            if len(identifiers) > batch_size:
+                connection.execute("BEGIN")
+
+            skip_keys: set[str] = set()
+            for batch in batched(identifiers, batch_size):
+                placeholders = ", ".join("?" for _ in batch)
+                rows = connection.execute(f"{_SELECT_SKIP_KEYS} AND ikey IN ({placeholders})", (self._namespace, *batch))
+                skip_keys.update(row["ikey"] for row in rows)
+            return skip_keys
 
     def save(
         self,
