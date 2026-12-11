@@ -39,6 +39,17 @@ for ikey, asset in asset_batch:
         )
 ```
 
+### 单独测试失败资源
+
+`get_failed_keys()` 返回尚可重试的资源 ID（`failed`）。`get_exhausted_keys()` 返回已达到失败上限的资源 ID（`skip`）。两个方法都返回当前 `namespace` 的 ID 集合，也可以传入候选 ID 限定查询范围。
+
+把两类 ID 合并，就可以从 `assets` 中选出要测试的资源。
+
+```python
+failure_keys = store.get_failed_keys() | store.get_exhausted_keys()
+failed_assets = [asset for asset in assets if str(asset["id"]).strip() in failure_keys]
+```
+
 ## 记录规则
 
 - 第一次初始化时会创建 SQLite 文件和记录表。

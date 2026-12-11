@@ -37,7 +37,10 @@ CREATE TABLE {table} (
 )
 """
 
-_SELECT_SKIP_KEYS = "SELECT ikey FROM download_records WHERE namespace = ? AND status IN ('success', 'skip')"
+_SELECT_KEYS = "SELECT ikey FROM download_records WHERE namespace = ?"
+_SELECT_SKIP_KEYS = f"{_SELECT_KEYS} AND status IN ('success', 'skip')"
+_SELECT_FAILED_KEYS = f"{_SELECT_KEYS} AND status = 'failed'"
+_SELECT_EXHAUSTED_KEYS = f"{_SELECT_KEYS} AND status = 'skip'"
 
 _SAVE_RECORD = """
 INSERT INTO download_records (namespace, ikey, status, fail_count, msg, metadata, updated_at)
@@ -192,6 +195,24 @@ class DownloadStore:
         Raises:
             pydantic.ValidationError: 候选标识不是字符串，或去除首尾空白后为空。
         """
+        return self._get_keys(_SELECT_SKIP_KEYS, ikeys)
+
+    def get_failed_keys(self, ikeys: Iterable[str] | None = None) -> set[str]:
+        """批量读取当前来源中仍可重试的失败标识（状态为 failed）。
+
+        传入 ikeys 可限定候选范围。省略时查询整个来源。
+        """
+        return self._get_keys(_SELECT_FAILED_KEYS, ikeys)
+
+    def get_exhausted_keys(self, ikeys: Iterable[str] | None = None) -> set[str]:
+        """批量读取当前来源中已达到失败上限的标识（状态为 skip）。
+
+        传入 ikeys 可限定候选范围。省略时查询整个来源。
+        """
+        return self._get_keys(_SELECT_EXHAUSTED_KEYS, ikeys)
+
+    def _get_keys(self, query: str, ikeys: Iterable[str] | None) -> set[str]:
+        """执行固定的状态查询，并按需限定候选标识范围。"""
         identifiers = None
         if ikeys is not None:
             if isinstance(ikeys, str):
@@ -202,19 +223,19 @@ class DownloadStore:
 
         with closing(self._connect()) as connection:
             if identifiers is None:
-                return {row["ikey"] for row in connection.execute(_SELECT_SKIP_KEYS, (self._namespace,))}
+                return {row["ikey"] for row in connection.execute(query, (self._namespace,))}
 
             # 为 namespace 留一个参数位。分批时共用同一个读取快照。
             batch_size = connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1
             if len(identifiers) > batch_size:
                 connection.execute("BEGIN")
 
-            skip_keys: set[str] = set()
+            matched_keys: set[str] = set()
             for batch in batched(identifiers, batch_size):
                 placeholders = ", ".join("?" for _ in batch)
-                rows = connection.execute(f"{_SELECT_SKIP_KEYS} AND ikey IN ({placeholders})", (self._namespace, *batch))
-                skip_keys.update(row["ikey"] for row in rows)
-            return skip_keys
+                rows = connection.execute(f"{query} AND ikey IN ({placeholders})", (self._namespace, *batch))
+                matched_keys.update(row["ikey"] for row in rows)
+            return matched_keys
 
     def save(
         self,
